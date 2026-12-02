@@ -2,8 +2,8 @@ import { PolymerId, PolymerSpec, TroubleshootCase } from '../types';
 
 /**
  * Curated engineering polymers & FDM 3D-printing filaments.
- * All Tg, Tm, and modulus ranges strictly anchored to public reference handbooks
- * (Brandrup Polymer Handbook, NIST WebBook, NatureWorks/Bambu Lab/Sabic public TDS).
+ * All Tg, Tm, CTE, and modulus ranges anchored to public reference handbooks
+ * (Brandrup Polymer Handbook, NIST WebBook, NatureWorks/Bambu Lab/Sabic/Covestro/BASF public TDS).
  */
 export const POLYMERS: Record<PolymerId, PolymerSpec> = {
   pla: {
@@ -17,6 +17,7 @@ export const POLYMERS: Record<PolymerId, PolymerSpec> = {
     tmC: 175,
     tfC: 175,
     crystallinity: 0.32,
+    ctePerK: 6.8e-5,
     glassyModulusMPa: 3500,
     roomModulusMPa: 3400,
     rubberyModulusMPa: 14,
@@ -26,6 +27,10 @@ export const POLYMERS: Record<PolymerId, PolymerSpec> = {
     fdmPrint: {
       nozzleC: '195–220 °C',
       bedC: '55–65 °C',
+      nozzleDefaultC: 210,
+      bedDefaultC: 60,
+      chamberDefaultC: 26,
+      fanDefaultPct: 80,
       enclosureNeeded: false,
       dryBeforePrint: false,
       warpingRisk: 'low',
@@ -49,6 +54,7 @@ export const POLYMERS: Record<PolymerId, PolymerSpec> = {
     tmC: null,
     tfC: 215,
     crystallinity: 0.08,
+    ctePerK: 6.0e-5,
     glassyModulusMPa: 2150,
     roomModulusMPa: 2100,
     rubberyModulusMPa: 8,
@@ -58,6 +64,10 @@ export const POLYMERS: Record<PolymerId, PolymerSpec> = {
     fdmPrint: {
       nozzleC: '235–255 °C',
       bedC: '70–85 °C',
+      nozzleDefaultC: 245,
+      bedDefaultC: 75,
+      chamberDefaultC: 30,
+      fanDefaultPct: 35,
       enclosureNeeded: false,
       dryBeforePrint: true,
       warpingRisk: 'low',
@@ -81,6 +91,7 @@ export const POLYMERS: Record<PolymerId, PolymerSpec> = {
     tmC: null,
     tfC: 225,
     crystallinity: 0.04,
+    ctePerK: 8.8e-5,
     glassyModulusMPa: 2350,
     roomModulusMPa: 2300,
     rubberyModulusMPa: 7,
@@ -90,6 +101,10 @@ export const POLYMERS: Record<PolymerId, PolymerSpec> = {
     fdmPrint: {
       nozzleC: '245–270 °C',
       bedC: '95–110 °C',
+      nozzleDefaultC: 255,
+      bedDefaultC: 100,
+      chamberDefaultC: 55,
+      fanDefaultPct: 10,
       enclosureNeeded: true,
       dryBeforePrint: true,
       warpingRisk: 'high',
@@ -113,6 +128,7 @@ export const POLYMERS: Record<PolymerId, PolymerSpec> = {
     tmC: 195,
     tfC: 195,
     crystallinity: 0.22,
+    ctePerK: 1.4e-4,
     glassyModulusMPa: 1800,
     roomModulusMPa: 32,
     rubberyModulusMPa: 26,
@@ -122,6 +138,10 @@ export const POLYMERS: Record<PolymerId, PolymerSpec> = {
     fdmPrint: {
       nozzleC: '220–240 °C',
       bedC: '30–50 °C',
+      nozzleDefaultC: 230,
+      bedDefaultC: 45,
+      chamberDefaultC: 25,
+      fanDefaultPct: 45,
       enclosureNeeded: false,
       dryBeforePrint: true,
       warpingRisk: 'low',
@@ -145,6 +165,7 @@ export const POLYMERS: Record<PolymerId, PolymerSpec> = {
     tmC: 132,
     tfC: 132,
     crystallinity: 0.72,
+    ctePerK: 1.2e-4,
     glassyModulusMPa: 3800,
     roomModulusMPa: 1150,
     rubberyModulusMPa: 115,
@@ -169,6 +190,7 @@ export const POLYMERS: Record<PolymerId, PolymerSpec> = {
     tmC: 220,
     tfC: 220,
     crystallinity: 0.45,
+    ctePerK: 8.2e-5,
     glassyModulusMPa: 2900,
     roomModulusMPa: 2600,
     rubberyModulusMPa: 95,
@@ -178,6 +200,10 @@ export const POLYMERS: Record<PolymerId, PolymerSpec> = {
     fdmPrint: {
       nozzleC: '255–285 °C',
       bedC: '80–100 °C',
+      nozzleDefaultC: 270,
+      bedDefaultC: 90,
+      chamberDefaultC: 55,
+      fanDefaultPct: 10,
       enclosureNeeded: true,
       dryBeforePrint: true,
       warpingRisk: 'high',
@@ -201,6 +227,7 @@ export const POLYMERS: Record<PolymerId, PolymerSpec> = {
     tmC: null,
     tfC: 190,
     crystallinity: 0.0,
+    ctePerK: 7.0e-5,
     glassyModulusMPa: 3300,
     roomModulusMPa: 3250,
     rubberyModulusMPa: 4,
@@ -225,6 +252,7 @@ export const POLYMERS: Record<PolymerId, PolymerSpec> = {
     tmC: null,
     tfC: 265,
     crystallinity: 0.02,
+    ctePerK: 6.7e-5,
     glassyModulusMPa: 2400,
     roomModulusMPa: 2350,
     rubberyModulusMPa: 9,
@@ -234,6 +262,10 @@ export const POLYMERS: Record<PolymerId, PolymerSpec> = {
     fdmPrint: {
       nozzleC: '265–290 °C',
       bedC: '100–115 °C',
+      nozzleDefaultC: 275,
+      bedDefaultC: 105,
+      chamberDefaultC: 65,
+      fanDefaultPct: 0,
       enclosureNeeded: true,
       dryBeforePrint: true,
       warpingRisk: 'high',
@@ -259,6 +291,8 @@ export const POLYMER_LIST: PolymerSpec[] = [
   POLYMERS.pc,
 ];
 
+export const FDM_PRINTABLE_POLYMERS: PolymerSpec[] = POLYMER_LIST.filter((p) => p.fdmPrint !== null);
+
 export const TROUBLESHOOT_CASES: TroubleshootCase[] = [
   {
     id: 'warping',
@@ -281,6 +315,16 @@ export const TROUBLESHOOT_CASES: TroubleshootCase[] = [
     presetPolymer: 'abs',
     presetTempC: 105,
     presetStrainPct: 18,
+    recommendedLab: 'fdm',
+    fdmPreset: {
+      polymerId: 'abs',
+      nozzleTempC: 255,
+      bedTempC: 45,
+      chamberTempC: 24,
+      fanSpeedPct: 90,
+      printSpeedMmS: 110,
+      brimEnabled: false,
+    },
   },
   {
     id: 'delamination',
@@ -303,6 +347,16 @@ export const TROUBLESHOOT_CASES: TroubleshootCase[] = [
     presetPolymer: 'pa6',
     presetTempC: 45,
     presetStrainPct: 12,
+    recommendedLab: 'fdm',
+    fdmPreset: {
+      polymerId: 'pa6',
+      nozzleTempC: 240,
+      bedTempC: 60,
+      chamberTempC: 24,
+      fanSpeedPct: 100,
+      printSpeedMmS: 120,
+      brimEnabled: false,
+    },
   },
   {
     id: 'brittle-snap',
@@ -313,18 +367,19 @@ export const TROUBLESHOOT_CASES: TroubleshootCase[] = [
     microCauseZh: '这就是高分子物理最核心的「玻璃化转变 Tg」！低于 Tg 时只有原子原地哆嗦，外力一来直接扯断主链脆断；跨过 Tg (60°C) 后链段热运动苏醒，分子链能顺着外力滑移展开而不折断。',
     microCauseEn: 'This is the classic Glass Transition (Tg): below Tg segments are frozen so stress snaps bonds; above Tg segmental motion unlocks large ductile deformation.',
     fixStepsZh: [
-      '试试把上方温度滑块从 25°C 慢慢拖到 68°C 再拉样条，亲眼看它从脆断变成高弹拉长！',
+      '把温度滑块从 25°C 慢慢拖到 70°C 再拉样条，亲眼看它从脆断变成高弹拉长！',
       '需要常温耐摔韧性件时，换用 PETG、PA6 或增韧 PLA+',
       '高温车内/户外零件避开 PLA（Tg 仅 60°C），改选 PETG / ABS / PC',
     ],
     fixStepsEn: [
-      'Drag the Temperature slider from 25°C to 68°C and pull—watch brittle snap turn ductile!',
+      'Drag the Temperature slider from 25°C to 70°C and pull—watch brittle snap turn ductile!',
       'Switch to PETG, PA6, or toughened PLA+ when room-temperature impact toughness matters',
       'Avoid PLA for hot cars or outdoors (Tg ≈ 60°C); pick PETG, ABS, or PC instead',
     ],
     presetPolymer: 'pla',
     presetTempC: 25,
-    presetStrainPct: 10,
+    presetStrainPct: 12,
+    recommendedLab: 'tensile',
   },
   {
     id: 'elastomer-bounce',
@@ -345,5 +400,6 @@ export const TROUBLESHOOT_CASES: TroubleshootCase[] = [
     presetPolymer: 'tpu',
     presetTempC: 25,
     presetStrainPct: 95,
+    recommendedLab: 'tensile',
   },
 ];

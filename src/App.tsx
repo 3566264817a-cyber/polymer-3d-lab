@@ -1,49 +1,225 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Language, PolymerId } from './types';
-import { POLYMER_LIST, POLYMERS, TROUBLESHOOT_CASES } from './data/polymers';
-import { simulatePolymer } from './physics/polymerPhysics';
-import { PolymerViewport3D } from './components/PolymerViewport3D';
-import { LiveCharts } from './components/LiveCharts';
-import { AshbyMap } from './components/AshbyMap';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Thermometer,
-  MoveHorizontal,
-  Play,
-  Pause,
-  RotateCcw,
-  Wrench,
-  BookOpen,
-  Languages,
-  Atom,
-  Box,
-  Sparkles,
-  Info,
-  Flame,
-} from 'lucide-react';
+  CameraPreset,
+  ComparePreset,
+  FdmParams,
+  FdmTelemetry,
+  LabChallenge,
+  LabMode,
+  Language,
+  PolymerId,
+  VerletTelemetry,
+  ViewportExportHandle,
+} from './types';
+import { POLYMERS, POLYMER_LIST, TROUBLESHOOT_CASES } from './data/polymers';
+import { COMPARE_PRESETS, LAB_CHALLENGES } from './data/challenges';
+import {
+  evaluateChallengeProgress,
+  simulateComparePair,
+  simulatePolymer,
+} from './physics/polymerPhysics';
+import { getDefaultFdmParams } from './physics/fdmThermalEngine';
+import { TensileLab3D } from './components/three/TensileLab3D';
+import { FdmPrinterLab3D } from './components/three/FdmPrinterLab3D';
+import { CompareDualLab3D } from './components/three/CompareDualLab3D';
+import { LiveCharts } from './components/charts/LiveCharts';
+import { FdmTelemetryCharts } from './components/charts/FdmTelemetryCharts';
+import { AshbyMap } from './components/charts/AshbyMap';
+import { StudioHeader } from './components/ui/StudioHeader';
+import { ChallengeDeck } from './components/ui/ChallengeDeck';
+import { TensileControlPanel } from './components/ui/TensileControlPanel';
+import { FdmControlPanel } from './components/ui/FdmControlPanel';
+import { CompareControlPanel } from './components/ui/CompareControlPanel';
+import {
+  decodeStateFromHash,
+  encodeStateToHash,
+  ShareableLabState,
+} from './components/ui/urlState';
+import { describePolymerStateAtTemp } from './components/ui/polymerNarrative';
+
+const DEFAULT_FDM_DEMO: FdmParams = {
+  polymerId: 'abs',
+  nozzleTempC: 248,
+  bedTempC: 48,
+  chamberTempC: 24,
+  fanSpeedPct: 80,
+  printSpeedMmS: 105,
+  brimEnabled: false,
+  paused: false,
+};
+
+const DEFAULT_STATE: ShareableLabState = {
+  labMode: 'tensile',
+  lang: 'zh',
+  polymerId: 'pla',
+  tempC: 25,
+  strainPct: 4.0,
+  fdmParams: DEFAULT_FDM_DEMO,
+  compareLeftPolymer: COMPARE_PRESETS[0].left.polymerId,
+  compareLeftTempC: COMPARE_PRESETS[0].left.tempC,
+  compareRightPolymer: COMPARE_PRESETS[0].right.polymerId,
+  compareRightTempC: COMPARE_PRESETS[0].right.tempC,
+  compareStrainPct: 12,
+};
+
+function triggerBlobDownload(blobOrUrl: Blob | string, filename: string) {
+  const isBlob = typeof blobOrUrl !== 'string';
+  const url = isBlob ? URL.createObjectURL(blobOrUrl) : blobOrUrl;
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  if (isBlob) {
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+}
 
 export function App() {
-  const [lang, setLang] = useState<Language>('zh');
-  const [polymerId, setPolymerId] = useState<PolymerId>('pla');
-  const [tempC, setTempC] = useState<number>(25);
-  const [strainPct, setStrainPct] = useState<number>(3.0);
+  const initial = useMemo(
+    () =>
+      typeof window !== 'undefined'
+        ? decodeStateFromHash(window.location.hash, DEFAULT_STATE)
+        : DEFAULT_STATE,
+    []
+  );
+
+  const [lang, setLang] = useState<Language>(initial.lang);
+  const [labMode, setLabMode] = useState<LabMode>(initial.labMode);
+
+  // Lab 1: Tensile state
+  const [polymerId, setPolymerId] = useState<PolymerId>(initial.polymerId);
+  const [tempC, setTempC] = useState<number>(initial.tempC);
+  const [strainPct, setStrainPct] = useState<number>(initial.strainPct);
   const [autoPulling, setAutoPulling] = useState<boolean>(false);
   const [showShell, setShowShell] = useState<boolean>(true);
-  const [autoRotate, setAutoRotate] = useState<boolean>(true);
-  const [activeTab, setActiveTab] = useState<'lab' | 'troubleshoot' | 'ashby'>('lab');
+  const [autoRotate, setAutoRotate] = useState<boolean>(false);
+  const [cameraPreset, setCameraPreset] = useState<CameraPreset>('overview');
+  const [tensileResetSignal, setTensileResetSignal] = useState<number>(0);
+  const [verletTelemetry, setVerletTelemetry] = useState<VerletTelemetry | null>(null);
+
+  // Lab 2: FDM 3D Printer state
+  const [fdmParams, setFdmParams] = useState<FdmParams>(initial.fdmParams);
+  const [fdmPaused, setFdmPaused] = useState<boolean>(false);
+  const [fdmResetSignal, setFdmResetSignal] = useState<number>(0);
+  const [fdmTelemetry, setFdmTelemetry] = useState<FdmTelemetry | null>(null);
+
+  // Lab 3: Dual Compare state
+  const [compareLeftPolymerId, setCompareLeftPolymerId] = useState<PolymerId>(
+    initial.compareLeftPolymer
+  );
+  const [compareLeftTempC, setCompareLeftTempC] = useState<number>(initial.compareLeftTempC);
+  const [compareRightPolymerId, setCompareRightPolymerId] = useState<PolymerId>(
+    initial.compareRightPolymer
+  );
+  const [compareRightTempC, setCompareRightTempC] = useState<number>(initial.compareRightTempC);
+  const [compareStrainPct, setCompareStrainPct] = useState<number>(initial.compareStrainPct);
+  const [compareAutoPulling, setCompareAutoPulling] = useState<boolean>(false);
+  const [compareResetSignal, setCompareResetSignal] = useState<number>(0);
+  const [activeComparePresetId, setActiveComparePresetId] = useState<string | null>(() => {
+    const match = COMPARE_PRESETS.find(
+      (p) =>
+        p.left.polymerId === initial.compareLeftPolymer &&
+        p.left.tempC === initial.compareLeftTempC &&
+        p.right.polymerId === initial.compareRightPolymer &&
+        p.right.tempC === initial.compareRightTempC
+    );
+    return match?.id ?? null;
+  });
+  const [compareTelemetry, setCompareTelemetry] = useState<{
+    left: VerletTelemetry;
+    right: VerletTelemetry;
+  } | null>(null);
+
+  // Challenges & Toolbar state
+  const [challengeOpen, setChallengeOpen] = useState<boolean>(false);
+  const [activeChallengeId, setActiveChallengeId] = useState<string>(LAB_CHALLENGES[0].id);
+  const [completedChallengeIds, setCompletedChallengeIds] = useState<string[]>([]);
+  const [justUnlockedId, setJustUnlockedId] = useState<string | null>(null);
+
+  const [shareCopied, setShareCopied] = useState<boolean>(false);
+  const [isRecording, setIsRecording] = useState<boolean>(false);
+  const [recordCountdownSec, setRecordCountdownSec] = useState<number>(5.0);
+
+  const viewportRef = useRef<ViewportExportHandle | null>(null);
+
+  useEffect(() => {
+    document.title =
+      lang === 'zh'
+        ? '高分子 3D 互动实验室 · Polymer3DLab'
+        : 'Polymer3DLab · Interactive 3D Polymer & FDM Studio';
+  }, [lang]);
+
+  // Listen for manual URL hash edits / back-forward navigation
+  useEffect(() => {
+    const onHashChange = () => {
+      const next = decodeStateFromHash(window.location.hash, DEFAULT_STATE);
+      setLang(next.lang);
+      setLabMode(next.labMode);
+      setPolymerId(next.polymerId);
+      setTempC(next.tempC);
+      setStrainPct(next.strainPct);
+      setFdmParams(next.fdmParams);
+      setCompareLeftPolymerId(next.compareLeftPolymer);
+      setCompareLeftTempC(next.compareLeftTempC);
+      setCompareRightPolymerId(next.compareRightPolymer);
+      setCompareRightTempC(next.compareRightTempC);
+      setCompareStrainPct(next.compareStrainPct);
+      const match = COMPARE_PRESETS.find(
+        (p) =>
+          p.left.polymerId === next.compareLeftPolymer &&
+          p.left.tempC === next.compareLeftTempC &&
+          p.right.polymerId === next.compareRightPolymer &&
+          p.right.tempC === next.compareRightTempC
+      );
+      setActiveComparePresetId(match?.id ?? null);
+      setTensileResetSignal((n) => n + 1);
+      setFdmResetSignal((n) => n + 1);
+      setCompareResetSignal((n) => n + 1);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   const polymer = POLYMERS[polymerId];
-  const snapshot = useMemo(() => simulatePolymer(polymer, tempC, strainPct), [polymer, tempC, strainPct]);
+  const fdmPolymer = POLYMERS[fdmParams.polymerId];
+  const compareLeftPolymer = POLYMERS[compareLeftPolymerId];
+  const compareRightPolymer = POLYMERS[compareRightPolymerId];
 
-  // Smooth auto-pull tensile test animation
+  const snapshot = useMemo(
+    () => simulatePolymer(polymer, tempC, strainPct),
+    [polymer, tempC, strainPct]
+  );
+
+  const compareSnapshots = useMemo(
+    () =>
+      simulateComparePair(
+        compareLeftPolymer,
+        compareLeftTempC,
+        compareRightPolymer,
+        compareRightTempC,
+        compareStrainPct
+      ),
+    [
+      compareLeftPolymer,
+      compareLeftTempC,
+      compareRightPolymer,
+      compareRightTempC,
+      compareStrainPct,
+    ]
+  );
+
+  // Smooth auto-pull animation for Lab 1
   useEffect(() => {
-    if (!autoPulling) return;
+    if (!autoPulling || labMode !== 'tensile') return;
     let raf = 0;
     let last = performance.now();
     const step = (now: number) => {
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
       setStrainPct((prev) => {
-        const speed = snapshot.fractureStrainPct < 20 ? 12 : 28;
+        const speed = snapshot.fractureStrainPct < 20 ? 12 : 26;
         const next = prev + speed * dt;
         const stopAt = Math.min(148, snapshot.fractureStrainPct + 14);
         if (next >= stopAt) {
@@ -56,386 +232,626 @@ export function App() {
     };
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
-  }, [autoPulling, snapshot.fractureStrainPct]);
+  }, [autoPulling, labMode, snapshot.fractureStrainPct]);
 
-  const handleSelectPolymer = (id: PolymerId) => {
-    setPolymerId(id);
+  // Smooth auto-pull animation for Lab 3 (Compare Dual)
+  useEffect(() => {
+    if (!compareAutoPulling || labMode !== 'compare') return;
+    let raf = 0;
+    let last = performance.now();
+    const maxTarget = Math.min(
+      145,
+      Math.max(
+        compareSnapshots.left.fractureStrainPct,
+        compareSnapshots.right.fractureStrainPct
+      ) + 12
+    );
+    const step = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      setCompareStrainPct((prev) => {
+        const next = prev + 22 * dt;
+        if (next >= maxTarget) {
+          setCompareAutoPulling(false);
+          return maxTarget;
+        }
+        return next;
+      });
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [
+    compareAutoPulling,
+    labMode,
+    compareSnapshots.left.fractureStrainPct,
+    compareSnapshots.right.fractureStrainPct,
+  ]);
+
+  // Real-time challenge progress evaluation
+  const activeChallengeProgress = useMemo(() => {
+    return evaluateChallengeProgress(activeChallengeId, {
+      labMode,
+      polymerId: labMode === 'fdm' ? fdmParams.polymerId : polymerId,
+      tempC,
+      strainPct,
+      tensileSnapshot: snapshot,
+      verletTelemetry,
+      fdmParams,
+      fdmTelemetry,
+    });
+  }, [
+    activeChallengeId,
+    labMode,
+    polymerId,
+    tempC,
+    strainPct,
+    snapshot,
+    verletTelemetry,
+    fdmParams,
+    fdmTelemetry,
+  ]);
+
+  useEffect(() => {
+    if (!activeChallengeProgress.completed) return;
+    if (completedChallengeIds.includes(activeChallengeId)) return;
+    setCompletedChallengeIds((prev) =>
+      prev.includes(activeChallengeId) ? prev : [...prev, activeChallengeId]
+    );
+    setJustUnlockedId(activeChallengeId);
+    const timer = window.setTimeout(() => setJustUnlockedId(null), 3200);
+    return () => window.clearTimeout(timer);
+  }, [activeChallengeProgress.completed, activeChallengeId, completedChallengeIds]);
+
+  // Handlers
+  const handleSelectPolymer = useCallback(
+    (id: PolymerId) => {
+      if (labMode === 'fdm') {
+        const defaults = getDefaultFdmParams(id);
+        setFdmParams(defaults);
+        setFdmPaused(false);
+        setFdmResetSignal((n) => n + 1);
+      } else {
+        setPolymerId(id);
+        setAutoPulling(false);
+        setTempC(25);
+        setStrainPct(id === 'tpu' || id === 'hdpe' ? 35 : 4);
+        setTensileResetSignal((n) => n + 1);
+      }
+    },
+    [labMode]
+  );
+
+  const handleLoadChallenge = useCallback((ch: LabChallenge) => {
+    setActiveChallengeId(ch.id);
+    setChallengeOpen(true);
+    setLabMode(ch.labMode);
     setAutoPulling(false);
-    setTempC(25);
-    setStrainPct(id === 'tpu' || id === 'hdpe' ? 45 : 3);
-  };
+    setPolymerId(ch.initialState.polymerId);
+    setTempC(ch.initialState.tempC);
+    setStrainPct(ch.initialState.strainPct);
+    setTensileResetSignal((n) => n + 1);
+
+    if (ch.labMode === 'fdm') {
+      const base = getDefaultFdmParams(ch.initialState.polymerId);
+      setFdmParams({
+        ...base,
+        ...ch.initialState.fdmParams,
+        polymerId: ch.initialState.polymerId,
+      });
+      setFdmPaused(false);
+      setFdmResetSignal((n) => n + 1);
+    }
+  }, []);
+
+  const handleSelectComparePreset = useCallback((preset: ComparePreset) => {
+    setActiveComparePresetId(preset.id);
+    setCompareAutoPulling(false);
+    setCompareLeftPolymerId(preset.left.polymerId);
+    setCompareLeftTempC(preset.left.tempC);
+    setCompareRightPolymerId(preset.right.polymerId);
+    setCompareRightTempC(preset.right.tempC);
+    setCompareStrainPct(12);
+    setCompareResetSignal((n) => n + 1);
+  }, []);
+
+  const handleExportPng = useCallback(() => {
+    const dataUrl = viewportRef.current?.capturePng();
+    if (!dataUrl) return;
+    triggerBlobDownload(dataUrl, `polymer3dlab-${labMode}-${polymerId}.png`);
+  }, [labMode, polymerId]);
+
+  const handleRecordWebm = useCallback(async () => {
+    if (isRecording || !viewportRef.current) return;
+    setIsRecording(true);
+    setRecordCountdownSec(5.0);
+    const start = performance.now();
+    const interval = window.setInterval(() => {
+      const left = Math.max(0, 5.0 - (performance.now() - start) / 1000);
+      setRecordCountdownSec(left);
+    }, 100);
+    try {
+      const blob = await viewportRef.current.recordWebm(5000);
+      if (blob) {
+        triggerBlobDownload(blob, `polymer3dlab-${labMode}-demo.webm`);
+      }
+    } finally {
+      window.clearInterval(interval);
+      setIsRecording(false);
+      setRecordCountdownSec(5.0);
+    }
+  }, [isRecording, labMode]);
+
+  const handleCopyShareLink = useCallback(() => {
+    const hash = encodeStateToHash({
+      labMode,
+      lang,
+      polymerId,
+      tempC,
+      strainPct,
+      fdmParams,
+      compareLeftPolymer: compareLeftPolymerId,
+      compareLeftTempC,
+      compareRightPolymer: compareRightPolymerId,
+      compareRightTempC,
+      compareStrainPct,
+    });
+    window.history.replaceState(null, '', hash);
+    const url = window.location.href;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(url).catch(() => {});
+    }
+    setShareCopied(true);
+    window.setTimeout(() => setShareCopied(false), 2200);
+  }, [
+    labMode,
+    lang,
+    polymerId,
+    tempC,
+    strainPct,
+    fdmParams,
+    compareLeftPolymerId,
+    compareLeftTempC,
+    compareRightPolymerId,
+    compareRightTempC,
+    compareStrainPct,
+  ]);
+
+  const activeComparePreset =
+    COMPARE_PRESETS.find((p) => p.id === activeComparePresetId) ?? null;
+
+  const leftCompareLabel =
+    activeComparePreset &&
+    activeComparePreset.left.polymerId === compareLeftPolymerId &&
+    activeComparePreset.left.tempC === compareLeftTempC
+      ? lang === 'zh'
+        ? activeComparePreset.left.labelZh
+        : activeComparePreset.left.labelEn
+      : lang === 'zh'
+        ? `左：${compareLeftPolymer.shortName}`
+        : `Left: ${compareLeftPolymer.shortName}`;
+
+  const rightCompareLabel =
+    activeComparePreset &&
+    activeComparePreset.right.polymerId === compareRightPolymerId &&
+    activeComparePreset.right.tempC === compareRightTempC
+      ? lang === 'zh'
+        ? activeComparePreset.right.labelZh
+        : activeComparePreset.right.labelEn
+      : lang === 'zh'
+        ? `右：${compareRightPolymer.shortName}`
+        : `Right: ${compareRightPolymer.shortName}`;
+
+  const activeSwitcherPolymerId =
+    labMode === 'fdm' ? fdmParams.polymerId : polymerId;
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
-      {/* Header */}
-      <header className="sticky top-0 z-30 bg-slate-950/90 backdrop-blur border-b border-slate-800 px-4 sm:px-6 py-3">
-        <div className="max-w-[1520px] mx-auto flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-500 to-indigo-600 flex items-center justify-center text-white shadow-lg shadow-cyan-500/20">
-              <Atom className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-base sm:text-lg font-bold tracking-tight text-white">
-                  {lang === 'zh' ? '高分子 3D 互动实验室' : 'Polymer3DLab'}
-                </h1>
-                <span className="hidden md:inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
-                  <Sparkles className="w-3 h-3" />
-                  {lang === 'zh' ? '60fps 浏览器本地 3D 物理' : '60fps In-Browser 3D Physics'}
-                </span>
-              </div>
-              <p className="text-xs text-slate-400">
-                {lang === 'zh'
-                  ? '拉扯分子链、跨过 Tg 变软、微观看懂材料力学与 3D 打印翘边'
-                  : 'Pull polymer chains, cross Tg, and visualize FDM 3D-printing physics live'}
-              </p>
-            </div>
-          </div>
+    <div className="min-h-screen bg-[#050811] text-slate-100 flex flex-col">
+      <StudioHeader
+        labMode={labMode}
+        onSelectLab={(mode) => {
+          setAutoPulling(false);
+          setCompareAutoPulling(false);
+          setLabMode(mode);
+          if (mode === 'fdm') {
+            setActiveChallengeId('tame-abs-warp');
+          } else if (mode === 'tensile' && activeChallengeId === 'tame-abs-warp') {
+            setActiveChallengeId('rescue-pla');
+          }
+        }}
+        lang={lang}
+        onToggleLang={() => setLang((l) => (l === 'zh' ? 'en' : 'zh'))}
+        challengeOpen={challengeOpen}
+        onToggleChallenge={() => setChallengeOpen((v) => !v)}
+        completedChallengeCount={completedChallengeIds.length}
+        totalChallengeCount={LAB_CHALLENGES.length}
+        onExportPng={handleExportPng}
+        onRecordWebm={handleRecordWebm}
+        isRecording={isRecording}
+        recordCountdownSec={recordCountdownSec}
+        exportDisabled={labMode === 'ashby'}
+        onCopyShareLink={handleCopyShareLink}
+        shareCopied={shareCopied}
+      />
 
-          <div className="flex items-center gap-2">
-            <div className="inline-flex rounded-xl bg-slate-900 border border-slate-800 p-1 text-xs">
-              <button
-                onClick={() => setActiveTab('lab')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
-                  activeTab === 'lab' ? 'bg-cyan-600 text-white' : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <BookOpen className="w-3.5 h-3.5" />
-                {lang === 'zh' ? '材料科普与打印参数' : 'Polymer Guide'}
-              </button>
-              <button
-                onClick={() => setActiveTab('troubleshoot')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
-                  activeTab === 'troubleshoot' ? 'bg-amber-600 text-white' : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <Wrench className="w-3.5 h-3.5" />
-                {lang === 'zh' ? '3D 打印翻车排障' : '3D Print Debug'}
-              </button>
-              <button
-                onClick={() => setActiveTab('ashby')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
-                  activeTab === 'ashby' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <Flame className="w-3.5 h-3.5" />
-                {lang === 'zh' ? '选材对比图' : 'Ashby Map'}
-              </button>
-            </div>
-
-            <button
-              onClick={() => setLang((l) => (l === 'zh' ? 'en' : 'zh'))}
-              className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
-            >
-              <Languages className="w-4 h-4" />
-              {lang === 'zh' ? 'EN' : '中文'}
-            </button>
-          </div>
-        </div>
-      </header>
-
-      {/* Main Content */}
-      <div className="flex-1 max-w-[1520px] w-full mx-auto px-4 sm:px-6 py-4 space-y-4">
-        {/* 8-Polymer Quick Switcher Bar */}
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-semibold text-slate-400 mr-1">
-            {lang === 'zh' ? '换一种塑料/耗材试试：' : 'Switch Polymer:'}
-          </span>
-          {POLYMER_LIST.map((p) => {
-            const active = p.id === polymerId;
-            return (
-              <button
-                key={p.id}
-                onClick={() => handleSelectPolymer(p.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
-                  active
-                    ? 'bg-white text-slate-950 border-white shadow-md'
-                    : 'bg-slate-900 text-slate-300 border-slate-800 hover:border-slate-600'
-                }`}
-              >
-                <span className="w-2 h-2 rounded-full" style={{ backgroundColor: p.chainColorHex }} />
-                {lang === 'zh' ? p.nameZh : p.shortName}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Top Row: 3D Lab + Interactive Controls */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          {/* Left 8 cols: 3D Viewport + Live Synced Charts */}
-          <div className="lg:col-span-8 space-y-3">
-            <PolymerViewport3D
-              polymer={polymer}
-              tempC={tempC}
-              strainPct={strainPct}
-              snapshot={snapshot}
-              showSpecimenShell={showShell}
-              autoRotate={autoRotate}
-              lang={lang}
-            />
-            <LiveCharts
-              polymer={polymer}
-              tempC={tempC}
-              strainPct={strainPct}
-              snapshot={snapshot}
-              lang={lang}
-            />
-          </div>
-
-          {/* Right 4 cols: Hands-on Controls + Material Info Card */}
-          <div className="lg:col-span-4 space-y-3">
-            {/* Control Deck */}
-            <div className="rounded-2xl bg-slate-900/90 border border-slate-800 p-4 space-y-4">
-              {/* Temperature Slider */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="inline-flex items-center gap-1.5 text-sm font-bold text-amber-300">
-                    <Thermometer className="w-4 h-4" />
-                    {lang === 'zh' ? '调温度（试试拖过 Tg！）' : 'Temperature (Cross Tg!)'}
-                  </label>
-                  <span className="font-mono text-base font-bold text-white bg-slate-800 px-2.5 py-0.5 rounded-lg">
-                    {tempC} °C
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={-130}
-                  max={280}
-                  step={1}
-                  value={tempC}
-                  onChange={(e) => setTempC(Number(e.target.value))}
-                  className="w-full accent-amber-400 cursor-pointer"
-                />
-                {/* Quick temperature jump buttons */}
-                <div className="flex flex-wrap gap-1.5 text-[11px]">
-                  <button
-                    onClick={() => setTempC(25)}
-                    className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
-                  >
-                    {lang === 'zh' ? '室温 25°C' : 'Room 25°C'}
-                  </button>
-                  <button
-                    onClick={() => setTempC(polymer.tgC)}
-                    className="px-2 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30 cursor-pointer"
-                  >
-                    {lang === 'zh' ? `刚好 Tg (${polymer.tgC}°C)` : `At Tg (${polymer.tgC}°C)`}
-                  </button>
-                  <button
-                    onClick={() => setTempC(polymer.tgC + 25)}
-                    className="px-2 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/30 cursor-pointer"
-                  >
-                    {lang === 'zh' ? `变软高弹 (${polymer.tgC + 25}°C)` : `Rubbery (${polymer.tgC + 25}°C)`}
-                  </button>
-                  <button
-                    onClick={() => setTempC((polymer.tmC ?? polymer.tfC) + 15)}
-                    className="px-2 py-1 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/30 cursor-pointer"
-                  >
-                    {lang === 'zh' ? `熔融打印 (${(polymer.tmC ?? polymer.tfC) + 15}°C)` : `Molten (${(polymer.tmC ?? polymer.tfC) + 15}°C)`}
-                  </button>
-                </div>
-              </div>
-
-              {/* Tensile Strain Slider */}
-              <div className="space-y-2 pt-3 border-t border-slate-800">
-                <div className="flex items-center justify-between">
-                  <label className="inline-flex items-center gap-1.5 text-sm font-bold text-cyan-300">
-                    <MoveHorizontal className="w-4 h-4" />
-                    {lang === 'zh' ? '用力拉它！（拉伸应变）' : 'Pull Specimen (Strain)'}
-                  </label>
-                  <span className="font-mono text-base font-bold text-white bg-slate-800 px-2.5 py-0.5 rounded-lg">
-                    {strainPct.toFixed(1)} %
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={150}
-                  step={0.5}
-                  value={strainPct}
-                  onChange={(e) => {
-                    setAutoPulling(false);
-                    setStrainPct(Number(e.target.value));
-                  }}
-                  className="w-full accent-cyan-400 cursor-pointer"
-                />
-
-                {/* Auto Pull & Reset Buttons */}
-                <div className="flex items-center gap-2 pt-1">
-                  <button
-                    onClick={() => {
-                      if (!autoPulling && strainPct >= snapshot.fractureStrainPct) setStrainPct(0);
-                      setAutoPulling((v) => !v);
-                    }}
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
-                  >
-                    {autoPulling ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-                    {autoPulling
-                      ? lang === 'zh'
-                        ? '暂停拉伸'
-                        : 'Pause Pull'
-                      : lang === 'zh'
-                        ? '一键自动拉断实验'
-                        : 'Auto Tensile Test'}
-                  </button>
-                  <button
-                    onClick={() => {
-                      setAutoPulling(false);
-                      setStrainPct(0);
-                    }}
-                    className="inline-flex items-center gap-1 py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    {lang === 'zh' ? '松手复原' : 'Reset'}
-                  </button>
-                </div>
-              </div>
-
-              {/* 3D View Toggles */}
-              <div className="flex items-center justify-between pt-3 border-t border-slate-800 text-xs text-slate-300">
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={showShell}
-                    onChange={(e) => setShowShell(e.target.checked)}
-                    className="accent-cyan-500"
+      <main className="flex-1 max-w-[1640px] w-full mx-auto px-3 sm:px-5 py-2.5 space-y-2.5">
+        {/* 8-Polymer Quick Switcher Strip (Tensile & FDM modes) */}
+        {(labMode === 'tensile' || labMode === 'fdm') && (
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 custom-scrollbar">
+            <span className="text-[11px] font-semibold text-slate-400 shrink-0 mr-1">
+              {lang === 'zh' ? '切换塑料品种：' : 'Polymer:'}
+            </span>
+            {POLYMER_LIST.map((p) => {
+              const active = p.id === activeSwitcherPolymerId;
+              const notForPrint = labMode === 'fdm' && p.fdmPrint === null;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => handleSelectPolymer(p.id)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-semibold border transition-all cursor-pointer shrink-0 whitespace-nowrap ${
+                    active
+                      ? 'bg-cyan-500/25 text-white border-cyan-400 shadow-[0_0_16px_rgba(34,211,238,0.28)]'
+                      : 'bg-slate-900/90 text-slate-300 border-white/[0.08] hover:border-white/25 hover:text-white'
+                  }`}
+                >
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: p.chainColorHex }}
                   />
-                  <Box className="w-3.5 h-3.5 text-cyan-400" />
-                  {lang === 'zh' ? '显示透明样条外壳' : 'Translucent Shell'}
-                </label>
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={autoRotate}
-                    onChange={(e) => setAutoRotate(e.target.checked)}
-                    className="accent-cyan-500"
-                  />
-                  {lang === 'zh' ? '自动缓慢旋转视角' : 'Auto Orbit'}
-                </label>
-              </div>
-            </div>
-
-            {/* Live Key Telemetry & Material Micro-Card */}
-            <div className="rounded-2xl bg-slate-900/90 border border-slate-800 p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-base font-bold text-white">
-                    {lang === 'zh' ? polymer.nameZh : polymer.nameEn}
-                  </h2>
-                  <p className="text-xs text-slate-400">
-                    {lang === 'zh' ? polymer.everydayZh : polymer.everydayEn}
-                  </p>
-                </div>
-                <span className="text-xs font-mono font-bold px-2.5 py-1 rounded-lg bg-slate-800 text-cyan-300 border border-slate-700">
-                  Tg {polymer.tgC}°C
-                </span>
-              </div>
-
-              {/* 4 Compact Metric Pills */}
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <div className="rounded-xl bg-slate-950/80 border border-slate-800 p-2.5">
-                  <div className="text-[11px] text-slate-400">{lang === 'zh' ? '当前刚度模量 E' : 'Current Modulus E'}</div>
-                  <div className="text-sm font-bold text-emerald-300 font-mono mt-0.5">
-                    {snapshot.modulusMPa >= 1000
-                      ? `${(snapshot.modulusMPa / 1000).toFixed(2)} GPa`
-                      : `${snapshot.modulusMPa.toFixed(1)} MPa`}
-                  </div>
-                </div>
-                <div className="rounded-xl bg-slate-950/80 border border-slate-800 p-2.5">
-                  <div className="text-[11px] text-slate-400">{lang === 'zh' ? '当前温度断裂应变' : 'Fracture Strain @ T'}</div>
-                  <div className="text-sm font-bold text-cyan-300 font-mono mt-0.5">
-                    {snapshot.state === 'molten' ? (lang === 'zh' ? '熔融拉丝' : 'Viscous Melt') : `${snapshot.fractureStrainPct.toFixed(1)} %`}
-                  </div>
-                </div>
-                <div className="rounded-xl bg-slate-950/80 border border-slate-800 p-2.5">
-                  <div className="text-[11px] text-slate-400">{lang === 'zh' ? '熔点 Tm / 流动温度' : 'Tm / Flow Temp'}</div>
-                  <div className="text-sm font-bold text-rose-300 font-mono mt-0.5">
-                    {polymer.tmC !== null ? `${polymer.tmC} °C` : `无定形 (~${polymer.tfC}°C)`}
-                  </div>
-                </div>
-                <div className="rounded-xl bg-slate-950/80 border border-slate-800 p-2.5">
-                  <div className="text-[11px] text-slate-400">{lang === 'zh' ? '参考结晶度' : 'Crystallinity'}</div>
-                  <div className="text-sm font-bold text-indigo-300 font-mono mt-0.5">
-                    {Math.round(polymer.crystallinity * 100)} %
-                  </div>
-                </div>
-              </div>
-
-              <div className="rounded-xl bg-cyan-950/30 border border-cyan-800/40 p-3 text-xs leading-relaxed text-cyan-100">
-                <strong className="text-cyan-300">{lang === 'zh' ? '大白话微观原理：' : 'Molecular Mechanism: '}</strong>
-                {lang === 'zh' ? polymer.microExplainZh : polymer.microExplainEn}
-              </div>
-
-              {polymer.fdmPrint && (
-                <div className="rounded-xl bg-amber-950/25 border border-amber-700/40 p-3 text-xs space-y-1.5">
-                  <div className="flex items-center justify-between font-bold text-amber-300">
-                    <span>🖨️ {lang === 'zh' ? '3D 打印实战速查' : 'FDM 3D Printing Guide'}</span>
-                    <span className="font-mono text-[11px]">
-                      {polymer.fdmPrint.nozzleC} / {lang === 'zh' ? '热床' : 'Bed'} {polymer.fdmPrint.bedC}
+                  <span>{lang === 'zh' ? p.nameZh : p.shortName}</span>
+                  <span
+                    className={`font-mono text-[10px] ${
+                      active ? 'text-cyan-200 font-semibold' : 'text-slate-500'
+                    }`}
+                  >
+                    Tg {p.tgC}°
+                  </span>
+                  {notForPrint && (
+                    <span
+                      className={`text-[9.5px] px-1 rounded ${
+                        active
+                          ? 'bg-amber-500/30 text-amber-200 border border-amber-400/40'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {lang === 'zh' ? '极易翘' : 'Non-FDM'}
                     </span>
-                  </div>
-                  <p className="text-amber-100/90 leading-relaxed">
-                    {lang === 'zh' ? polymer.fdmPrint.tipZh : polymer.fdmPrint.tipEn}
-                  </p>
-                </div>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Lab 4: Interactive Ashby Picker */}
+        {labMode === 'ashby' ? (
+          <div className="space-y-4">
+            {challengeOpen && (
+              <ChallengeDeck
+                challenges={LAB_CHALLENGES}
+                activeChallengeId={activeChallengeId}
+                onSelectChallenge={handleLoadChallenge}
+                onRestartChallenge={handleLoadChallenge}
+                progress={activeChallengeProgress}
+                completedIds={completedChallengeIds}
+                justUnlockedId={justUnlockedId}
+                onClose={() => setChallengeOpen(false)}
+                lang={lang}
+              />
+            )}
+            <AshbyMap
+              activeId={polymerId}
+              onSelectForLab={(id, targetLab) => {
+                setLabMode(targetLab);
+                if (targetLab === 'fdm') {
+                  setFdmParams(getDefaultFdmParams(id));
+                  setFdmResetSignal((n) => n + 1);
+                } else {
+                  setPolymerId(id);
+                  setTempC(25);
+                  setStrainPct(id === 'tpu' || id === 'hdpe' ? 35 : 4);
+                  setTensileResetSignal((n) => n + 1);
+                }
+              }}
+              lang={lang}
+            />
+          </div>
+        ) : (
+          /* Labs 1, 2, 3: Hero 3D Studio Layout */
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-start">
+            {/* Left 8 cols: Dominant 3D Viewport + Live Telemetry Charts */}
+            <div className="lg:col-span-8 space-y-2.5 min-w-0">
+              <div className="h-[520px] rounded-2xl overflow-hidden border border-white/[0.08] bg-[#04070f] shadow-2xl">
+                {labMode === 'tensile' && (
+                  <TensileLab3D
+                    ref={viewportRef}
+                    polymer={polymer}
+                    tempC={tempC}
+                    strainPct={strainPct}
+                    snapshot={snapshot}
+                    showSpecimenShell={showShell}
+                    autoRotate={autoRotate}
+                    cameraPreset={cameraPreset}
+                    onCameraPresetChange={setCameraPreset}
+                    resetSignal={tensileResetSignal}
+                    lang={lang}
+                    onTelemetry={setVerletTelemetry}
+                    className="h-[520px]"
+                  />
+                )}
+
+                {labMode === 'fdm' && (
+                  <FdmPrinterLab3D
+                    ref={viewportRef}
+                    polymer={fdmPolymer}
+                    params={{ ...fdmParams, paused: fdmPaused }}
+                    resetSignal={fdmResetSignal}
+                    autoRotate={false}
+                    lang={lang}
+                    onTelemetry={setFdmTelemetry}
+                    className="h-[520px]"
+                  />
+                )}
+
+                {labMode === 'compare' && (
+                  <CompareDualLab3D
+                    ref={viewportRef}
+                    leftPolymer={compareLeftPolymer}
+                    leftTempC={compareLeftTempC}
+                    leftLabel={leftCompareLabel}
+                    rightPolymer={compareRightPolymer}
+                    rightTempC={compareRightTempC}
+                    rightLabel={rightCompareLabel}
+                    strainPct={compareStrainPct}
+                    autoRotate={autoRotate}
+                    resetSignal={compareResetSignal}
+                    lang={lang}
+                    onTelemetry={setCompareTelemetry}
+                    className="h-[520px]"
+                  />
+                )}
+              </div>
+
+              {/* Lab-Specific Live Scientific Charts */}
+              {labMode === 'tensile' && (
+                <LiveCharts
+                  polymer={polymer}
+                  tempC={tempC}
+                  strainPct={strainPct}
+                  snapshot={snapshot}
+                  verletTelemetry={verletTelemetry}
+                  lang={lang}
+                />
               )}
 
-              <div className="text-[10.5px] text-slate-500 flex items-start gap-1.5 pt-1">
-                <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-slate-500" />
-                <span>
-                  {lang === 'zh'
-                    ? `物性出处：${polymer.sourceRef}。3D 分子链为教学级粗粒化唯象物理模型，帮助建立直觉，非全原子分子动力学（MD）。`
-                    : `Reference: ${polymer.sourceRef}. Educational coarse-grained phenomenological visualization (not full-atomistic MD).`}
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
+              {labMode === 'fdm' &&
+                (fdmTelemetry ? (
+                  <FdmTelemetryCharts
+                    polymer={fdmPolymer}
+                    params={fdmParams}
+                    telemetry={fdmTelemetry}
+                    lang={lang}
+                  />
+                ) : (
+                  <div className="h-[224px] rounded-2xl bg-[#0a0f1d]/95 border border-white/[0.08] animate-pulse" />
+                ))}
 
-        {/* Bottom Interactive Tabs: 3D Print Troubleshooting OR Ashby Property Map */}
-        {activeTab === 'troubleshoot' && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-            {TROUBLESHOOT_CASES.map((tc) => (
-              <div
-                key={tc.id}
-                className="rounded-2xl bg-slate-900/90 border border-slate-800 p-4 flex flex-col justify-between gap-3"
-              >
-                <div className="space-y-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <h3 className="text-sm font-bold text-amber-300">
-                      {lang === 'zh' ? tc.titleZh : tc.titleEn}
-                    </h3>
-                    <button
-                      onClick={() => {
-                        setPolymerId(tc.presetPolymer);
-                        setTempC(tc.presetTempC);
-                        setStrainPct(tc.presetStrainPct);
-                        setAutoPulling(false);
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
-                      className="shrink-0 px-2.5 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-[11px] font-bold cursor-pointer"
-                    >
-                      {lang === 'zh' ? '切到 3D 看微观' : 'Load in 3D'}
-                    </button>
+              {labMode === 'compare' && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="rounded-2xl bg-[#0a0f1d]/95 border border-sky-500/25 p-3.5 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-sky-300">{leftCompareLabel}</span>
+                      <span className="font-mono text-slate-300">
+                        E ={' '}
+                        {compareSnapshots.left.modulusMPa >= 1000
+                          ? `${(compareSnapshots.left.modulusMPa / 1000).toFixed(2)} GPa`
+                          : `${compareSnapshots.left.modulusMPa.toFixed(1)} MPa`}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-400">
+                      <span>
+                        {lang === 'zh'
+                          ? `断裂极限：${compareSnapshots.left.fractureStrainPct.toFixed(0)}%`
+                          : `Fracture Limit: ${compareSnapshots.left.fractureStrainPct.toFixed(0)}%`}
+                      </span>
+                      <span className="font-mono text-rose-300">
+                        {lang === 'zh' ? '断键' : 'Broken'}:{' '}
+                        {compareTelemetry?.left.brokenBondCount ?? 0}/
+                        {compareTelemetry?.left.totalBondCount ?? 700}
+                      </span>
+                    </div>
+                    <p className="text-[11.5px] text-slate-300 leading-relaxed pt-1">
+                      {describePolymerStateAtTemp(
+                        compareLeftPolymer,
+                        compareSnapshots.left,
+                        compareLeftTempC,
+                        lang
+                      )}
+                    </p>
                   </div>
-                  <p className="text-xs text-slate-300 leading-relaxed">
-                    <strong className="text-slate-100">{lang === 'zh' ? '微观真相：' : 'Why: '}</strong>
-                    {lang === 'zh' ? tc.microCauseZh : tc.microCauseEn}
-                  </p>
-                  <ul className="space-y-1 text-xs text-emerald-200/90 list-disc pl-4">
-                    {(lang === 'zh' ? tc.fixStepsZh : tc.fixStepsEn).map((st, idx) => (
-                      <li key={idx}>{st}</li>
-                    ))}
-                  </ul>
+
+                  <div className="rounded-2xl bg-[#0a0f1d]/95 border border-emerald-500/25 p-3.5 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-emerald-300">{rightCompareLabel}</span>
+                      <span className="font-mono text-slate-300">
+                        E ={' '}
+                        {compareSnapshots.right.modulusMPa >= 1000
+                          ? `${(compareSnapshots.right.modulusMPa / 1000).toFixed(2)} GPa`
+                          : `${compareSnapshots.right.modulusMPa.toFixed(1)} MPa`}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-400">
+                      <span>
+                        {lang === 'zh'
+                          ? `断裂极限：${compareSnapshots.right.fractureStrainPct.toFixed(0)}%`
+                          : `Fracture Limit: ${compareSnapshots.right.fractureStrainPct.toFixed(0)}%`}
+                      </span>
+                      <span className="font-mono text-rose-300">
+                        {lang === 'zh' ? '断键' : 'Broken'}:{' '}
+                        {compareTelemetry?.right.brokenBondCount ?? 0}/
+                        {compareTelemetry?.right.totalBondCount ?? 700}
+                      </span>
+                    </div>
+                    <p className="text-[11.5px] text-slate-300 leading-relaxed pt-1">
+                      {describePolymerStateAtTemp(
+                        compareRightPolymer,
+                        compareSnapshots.right,
+                        compareRightTempC,
+                        lang
+                      )}
+                    </p>
+                  </div>
                 </div>
-              </div>
-            ))}
+              )}
+            </div>
+
+            {/* Right 4 cols: Optional Challenge Card + Studio Control Deck */}
+            <aside className="lg:col-span-4 space-y-3 min-w-0">
+              {challengeOpen && (
+                <ChallengeDeck
+                  challenges={LAB_CHALLENGES}
+                  activeChallengeId={activeChallengeId}
+                  onSelectChallenge={handleLoadChallenge}
+                  onRestartChallenge={handleLoadChallenge}
+                  progress={activeChallengeProgress}
+                  completedIds={completedChallengeIds}
+                  justUnlockedId={justUnlockedId}
+                  onClose={() => setChallengeOpen(false)}
+                  lang={lang}
+                />
+              )}
+
+              {labMode === 'tensile' && (
+                <TensileControlPanel
+                  polymer={polymer}
+                  tempC={tempC}
+                  onChangeTemp={setTempC}
+                  strainPct={strainPct}
+                  onChangeStrain={(s) => {
+                    setAutoPulling(false);
+                    setStrainPct(s);
+                  }}
+                  autoPulling={autoPulling}
+                  onToggleAutoPull={() => {
+                    if (!autoPulling && strainPct >= snapshot.fractureStrainPct) {
+                      setStrainPct(0);
+                      setTensileResetSignal((n) => n + 1);
+                    }
+                    setAutoPulling((v) => !v);
+                  }}
+                  onResetTensile={() => {
+                    setAutoPulling(false);
+                    setStrainPct(0);
+                    setTensileResetSignal((n) => n + 1);
+                  }}
+                  showShell={showShell}
+                  onToggleShell={setShowShell}
+                  autoRotate={autoRotate}
+                  onToggleAutoRotate={setAutoRotate}
+                  snapshot={snapshot}
+                  verletTelemetry={verletTelemetry}
+                  lang={lang}
+                />
+              )}
+
+              {labMode === 'fdm' && (
+                <FdmControlPanel
+                  polymer={fdmPolymer}
+                  params={fdmParams}
+                  onChangeParams={(next) => setFdmParams(next)}
+                  onSelectPolymer={(id) => {
+                    setFdmParams(getDefaultFdmParams(id));
+                    setFdmPaused(false);
+                    setFdmResetSignal((n) => n + 1);
+                  }}
+                  onRestartPrint={() => {
+                    setFdmPaused(false);
+                    setFdmResetSignal((n) => n + 1);
+                  }}
+                  paused={fdmPaused}
+                  onTogglePause={() => setFdmPaused((p) => !p)}
+                  telemetry={fdmTelemetry}
+                  troubleshootCases={TROUBLESHOOT_CASES}
+                  onLoadTroubleshoot={(tc) => {
+                    if (tc.recommendedLab === 'fdm' && tc.fdmPreset) {
+                      const base = getDefaultFdmParams(tc.presetPolymer);
+                      setFdmParams({
+                        ...base,
+                        ...tc.fdmPreset,
+                        polymerId: tc.presetPolymer,
+                      });
+                      setFdmPaused(false);
+                      setFdmResetSignal((n) => n + 1);
+                    } else {
+                      setLabMode('tensile');
+                      setPolymerId(tc.presetPolymer);
+                      setTempC(tc.presetTempC);
+                      setStrainPct(tc.presetStrainPct);
+                      setAutoPulling(false);
+                      setTensileResetSignal((n) => n + 1);
+                    }
+                  }}
+                  lang={lang}
+                />
+              )}
+
+              {labMode === 'compare' && (
+                <CompareControlPanel
+                  presets={COMPARE_PRESETS}
+                  activePresetId={activeComparePresetId}
+                  onSelectPreset={handleSelectComparePreset}
+                  leftPolymer={compareLeftPolymer}
+                  leftTempC={compareLeftTempC}
+                  onChangeLeft={(id, t) => {
+                    setActiveComparePresetId(null);
+                    setCompareLeftPolymerId(id);
+                    setCompareLeftTempC(t);
+                    if (id !== compareLeftPolymerId) {
+                      setCompareResetSignal((n) => n + 1);
+                    }
+                  }}
+                  rightPolymer={compareRightPolymer}
+                  rightTempC={compareRightTempC}
+                  onChangeRight={(id, t) => {
+                    setActiveComparePresetId(null);
+                    setCompareRightPolymerId(id);
+                    setCompareRightTempC(t);
+                    if (id !== compareRightPolymerId) {
+                      setCompareResetSignal((n) => n + 1);
+                    }
+                  }}
+                  strainPct={compareStrainPct}
+                  onChangeStrain={(s) => {
+                    setCompareAutoPulling(false);
+                    setCompareStrainPct(s);
+                  }}
+                  autoPulling={compareAutoPulling}
+                  onToggleAutoPull={() => {
+                    const maxTarget = Math.max(
+                      compareSnapshots.left.fractureStrainPct,
+                      compareSnapshots.right.fractureStrainPct
+                    );
+                    if (!compareAutoPulling && compareStrainPct >= maxTarget) {
+                      setCompareStrainPct(0);
+                      setCompareResetSignal((n) => n + 1);
+                    }
+                    setCompareAutoPulling((v) => !v);
+                  }}
+                  onResetStrain={() => {
+                    setCompareAutoPulling(false);
+                    setCompareStrainPct(0);
+                    setCompareResetSignal((n) => n + 1);
+                  }}
+                  leftSnapshot={compareSnapshots.left}
+                  rightSnapshot={compareSnapshots.right}
+                  lang={lang}
+                />
+              )}
+            </aside>
           </div>
         )}
-
-        {activeTab === 'ashby' && (
-          <AshbyMap activeId={polymerId} onSelect={handleSelectPolymer} lang={lang} />
-        )}
-      </div>
+      </main>
     </div>
   );
 }
